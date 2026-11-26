@@ -6,6 +6,15 @@ services:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_0900_ai_ci
       - --transaction-isolation=REPEATABLE-READ
+      # The bench copy uses INSERT ... SELECT. With row-based binary logging
+      # that is a consistent read that locks no account rows; with STATEMENT
+      # binlog MySQL would take shared next-key locks on the source, so ROW is
+      # required (the API refuses to copy otherwise).
+      - --server-id=1
+      - --log-bin=/var/lib/mysql/mysql-bin
+      - --binlog-format=ROW
+      # Don't let huge statements reject the copy.
+      - --max-allowed-packet=256M
     environment:
       MYSQL_ROOT_PASSWORD: rootpw
       MYSQL_DATABASE: account_audit
@@ -40,6 +49,10 @@ services:
       ID_COLUMN: id
       LOGIN_COLUMN: login_name
       TARGET_COLLATION: utf8mb4_0900_ai_ci
+      BENCH_TABLE: account_bench
+      BENCH_RETIRED_TABLE: _account_bench_old
+      BENCH_PUBLISH_WAIT_SECONDS: "2"
+      BENCH_COPY_TIMEOUT_SECONDS: "600"
     ports:
       - "8000:8000"
     depends_on:

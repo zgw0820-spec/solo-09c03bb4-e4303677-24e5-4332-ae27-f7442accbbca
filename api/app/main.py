@@ -1,14 +1,17 @@
-"""FastAPI entrypoint for the collation migration pre-check."""
+"""FastAPI entrypoint for the collation migration pre-check + bench refresh."""
 
 from __future__ import annotations
 
+import logging
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
-from . import db
+from . import bench, db
+from .config import settings
 from .parsing import RequestParseError, parse_changes
 from .precheck import (
     PrecheckConfigError,
@@ -17,13 +20,28 @@ from .precheck import (
     run_precheck,
 )
 
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    """Pre-create the empty bench shell so the first refresh is a pure swap."""
+    try:
+        await run_in_threadpool(bench.ensure_bench_ready)
+    except Exception:  # pragma: no cover - MySQL may not be reachable yet
+        logger.warning("could not pre-create the bench table", exc_info=True)
+    yield
+
+
 app = FastAPI(
     title="Account login-name collation pre-check",
     description=(
         "Pre-checks changing login_name collation from utf8mb4_bin to "
-        "utf8mb4_0900_ai_ci against MySQL 8 unique indexes."
+        "utf8mb4_0900_ai_ci against MySQL 8 unique indexes. Also maintains a "
+        "refreshable stress-test copy of the account table."
     ),
-    version="1.0.0",
+    version="1.1.0",
+    lifespan=lifespan,
 )
 
 
@@ -35,6 +53,8 @@ def root() -> dict[str, Any]:
         "endpoints": {
             "precheck": "POST /precheck",
             "indexes": "GET /indexes",
+            "bench_refresh": "POST /bench/refresh",
+            "bench_status": "GET /bench",
             "health": "GET /healthz",
         },
         "example": {
@@ -62,7 +82,6 @@ def healthz() -> JSONResponse:
     )
 
 
-# Common aliases so the endpoint is easy to find behind gateways / test harnesses.
 @app.get("/health", tags=["meta"], include_in_schema=False)
 def health_alias() -> JSONResponse:
     return healthz()
@@ -151,6 +170,76 @@ app.add_api_route(
 app.add_api_route(
     "/accounts/collation-precheck",
     _handle_precheck,
+    methods=["POST"],
+    include_in_schema=False,
+)
+
+
+# --------------------------------------------------------------------------- #
+# Stress-test bench
+# --------------------------------------------------------------------------- #
+
+
+async def _handle_bench_refresh(_: Request) -> JSONResponse:
+    # One refresh at a time across processes: the DB-side GET_LOCK is held for
+    # the whole operation, so a concurrent call fails fast with 409.
+    try:
+        result = await run_in_threadpool(bench.refresh_bench)
+    except bench.RefreshBusy:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": "A bench refresh is already in progress",
+                "code": "REFRESH_IN_PROGRESS",
+            },
+        )
+    except bench.RefreshFailed as exc:
+        # The previously published bench is untouched; nothing from this
+        # attempt can become visible later.
+        content = {
+            "detail": str(exc),
+            "code": "REFRESH_TIMEOUT" if exc.timed_out else "REFRESH_FAILED",
+            "stage": exc.stage,
+            "timed_out": exc.timed_out,
+            "previous_bench_preserved": True,
+            "elapsed_ms": exc.elapsed_ms,
+        }
+        if exc.stage == "publish":
+            content["publish_lock_wait_seconds"] = settings.bench_publish_wait_seconds
+        return JSONResponse(status_code=503, content=content)
+    except bench.BenchConfigError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": str(exc), "code": "BENCH_UNAVAILABLE"},
+        )
+    except Exception as exc:  # pragma: no cover - unexpected
+        logger.exception("bench refresh crashed")
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"bench refresh failed: {type(exc).__name__}: {exc}"},
+        )
+    return JSONResponse(status_code=200, content=result)
+
+
+@app.get("/bench", tags=["bench"])
+def bench_get() -> JSONResponse:
+    try:
+        return JSONResponse(status_code=200, content=bench.bench_status())
+    except bench.BenchConfigError as exc:
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
+    except Exception as exc:
+        return JSONResponse(status_code=503, content={"detail": f"database error: {exc}"})
+
+
+app.add_api_route(
+    "/bench/refresh",
+    _handle_bench_refresh,
+    methods=["POST"],
+    tags=["bench"],
+)
+app.add_api_route(
+    "/api/bench/refresh",
+    _handle_bench_refresh,
     methods=["POST"],
     include_in_schema=False,
 )

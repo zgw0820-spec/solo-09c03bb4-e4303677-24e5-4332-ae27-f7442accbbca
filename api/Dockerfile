@@ -23,6 +23,9 @@ ENV DB_HOST=mysql \
     ACCOUNT_TABLE=account \
     ID_COLUMN=id \
     LOGIN_COLUMN=login_name \
-    TARGET_COLLATION=utf8mb4_0900_ai_ci
+    TARGET_COLLATION=utf8mb4_0900_ai_ci \
+    BENCH_TABLE=account_bench \
+    BENCH_RETIRED_TABLE=_account_bench_old \
+    BENCH_PUBLISH_WAIT_SECONDS=2
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

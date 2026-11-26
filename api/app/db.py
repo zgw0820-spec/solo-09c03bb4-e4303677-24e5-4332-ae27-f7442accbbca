@@ -16,7 +16,12 @@ from pymysql.cursors import DictCursor
 from .config import settings
 
 
-def connect(*, autocommit: bool = True) -> pymysql.connections.Connection:
+def connect(
+    *,
+    autocommit: bool = True,
+    read_timeout: int | None = None,
+    write_timeout: int | None = None,
+) -> pymysql.connections.Connection:
     """Open a new connection to MySQL 8 with utf8mb4."""
     return pymysql.connect(
         host=settings.db_host,
@@ -27,8 +32,8 @@ def connect(*, autocommit: bool = True) -> pymysql.connections.Connection:
         charset="utf8mb4",
         autocommit=autocommit,
         connect_timeout=settings.db_connect_timeout,
-        read_timeout=120,
-        write_timeout=120,
+        read_timeout=read_timeout if read_timeout is not None else 120,
+        write_timeout=write_timeout if write_timeout is not None else 120,
         cursorclass=DictCursor,
     )
 

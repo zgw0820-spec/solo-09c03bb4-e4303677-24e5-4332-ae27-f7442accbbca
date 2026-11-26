@@ -45,3 +45,8 @@ CREATE TABLE IF NOT EXISTS account (
   DEFAULT CHARSET=utf8mb4
   COLLATE=utf8mb4_0900_ai_ci
   COMMENT='Account table; login_name pending collation migration';
+
+-- Stress-test bench target. Created empty from the account definition so the
+-- very first POST /bench/refresh only has to RENAME a fully built, fully
+-- committed copy into place. The API also creates it on startup if missing.
+CREATE TABLE IF NOT EXISTS account_bench LIKE account;
